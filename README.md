@@ -2,21 +2,22 @@
 
 This repository contains a pipeline prototype for generating short-form (9:16) video content about AI in energy exploration.
 
-## Demo (Works Now ? No API Keys, No `.env`)
+## Demo (Works Now - No API Keys, No `.env`)
 
-This demo produces a local sample video using a bundled sample story, a placeholder presenter image, Windows built-in text-to-speech (free, no key), and FFmpeg.
+This demo produces a local sample video using a bundled sample story, a presenter image, Windows built-in text-to-speech (free, no key), and FFmpeg.
 
 ```powershell
 python demo.py
 ```
 
-**Output:** `output/demo_reel.mp4` (9:16 MP4 with burned-in captions)
+**Output:** `output/demo_reel.mp4` (9:16 MP4)
 
 **What the demo does:**
 - Uses a bundled sample news story (local static text)
-- Uses the bundled presenter image (`assets/presenter.jpg`) as-is (1080x1920, no crop/zoom/stretch)
+- Uses the bundled presenter image (`assets/presenter.jpg`) as-is (1080x1920, full frame, centered on the face; no stretching or bars)
 - Generates narration audio with Windows built-in SAPI voice (no API key)
-- Renders a 1080x1920 MP4 with wrapped title text and lower-third captions (max 2 lines) using FFmpeg
+- Adds a simple mouth animation driven by audio volume (subtle, closes during silence) — **not lip-sync**
+- Renders a 1080x1920 news-style MP4: top headline banner (wrapped, max 2 lines) with source line below, and small lower-third captions (max 2 short lines, semi-transparent strip) synced to the voice
 
 ## What Is Not Working Yet / Not Included in Demo
 

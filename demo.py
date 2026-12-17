@@ -1,15 +1,20 @@
 """One-command local demo: generates a sample 9:16 captioned video.
 
 No API keys. No .env. No lip-sync. No publishing.
+Includes simple mouth animation driven by audio volume (not lip-sync).
 """
 from __future__ import annotations
 
+import math
 import shutil
+import struct
 import subprocess
 import sys
 import textwrap
 import wave
 from pathlib import Path
+
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / "output" / "demo_reel.mp4"
@@ -57,12 +62,13 @@ def make_voice(text: str, wav_path: Path) -> None:
     ps1 = wav_path.with_suffix(".ps1")
     # Escape single quotes for PowerShell single-quoted string.
     safe = text.replace("'", "''")
+    wav_ps = str(wav_path).replace("'", "''")
     ps1.write_text(
         "\n".join(
             [
                 "Add-Type -AssemblyName System.Speech",
                 "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer",
-                f"$s.SetOutputToWaveFile('{str(wav_path).replace("'", "''")}', $null)",
+                f"$s.SetOutputToWaveFile('{wav_ps}')",
                 f"$s.Speak('{safe}')",
                 "$s.Dispose()",
             ]
@@ -82,7 +88,7 @@ def make_voice(text: str, wav_path: Path) -> None:
         ps1.unlink(missing_ok=True)
     except Exception:
         pass
-    if r.returncode != 0 or not wav_path.exists() or wav_path.stat().st_size == 0:
+    if r.returncode != 0 or not wav_path.exists() or wav_path.stat().st_size < 1000:
         # Fallback: silent WAV so the demo still produces a video.
         make_silent_wav(wav_path, seconds=20)
 
@@ -149,29 +155,189 @@ def ff_filter_path(path: Path) -> str:
     return p.replace("'", "\\'")
 
 
-def wrap_title(title: str, width: int = 24) -> str:
-    return "\n".join(textwrap.wrap(title, width=width)) or title
+def wrap_title(title: str, width: int = 26, max_lines: int = 2) -> str:
+    lines = textwrap.wrap(title, width=width) or [title]
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        # Trim last line to leave room for ellipsis if we had to cut.
+        last = lines[-1].rstrip()
+        if len(last) > 3:
+            last = last[: max(0, width - 1)].rstrip() + "…"
+        lines[-1] = last
+    return "\n".join(lines)
 
 
-def build_video(ffmpeg: str, image: Path, audio: Path, srt: Path, out: Path) -> None:
+def read_audio_levels(wav_path: Path, fps: int = 25) -> list[float]:
+    """Return per-frame normalized RMS levels (0..1) for simple mouth animation."""
+    with wave.open(str(wav_path), "rb") as wf:
+        n_channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        rate = wf.getframerate()
+        n_frames = wf.getnframes()
+        raw = wf.readframes(n_frames)
+
+    if sampwidth == 2:
+        fmt = "<" + "h" * (len(raw) // 2)
+        samples = struct.unpack(fmt, raw)
+        max_amp = 32768.0
+    elif sampwidth == 1:
+        samples = [b - 128 for b in raw]
+        max_amp = 128.0
+    else:
+        # Unsupported width: return silence.
+        total = max(1, int(math.ceil((n_frames / rate) * fps)))
+        return [0.0] * total
+
+    if n_channels > 1:
+        samples = samples[::n_channels]
+
+    frame_count = max(1, int(math.ceil((len(samples) / rate) * fps)))
+    samples_per_frame = max(1, int(rate / fps))
+    levels: list[float] = []
+    for i in range(frame_count):
+        start = i * samples_per_frame
+        end = min(len(samples), start + samples_per_frame)
+        if start >= end:
+            levels.append(0.0)
+            continue
+        chunk = samples[start:end]
+        # RMS
+        ssum = 0.0
+        for v in chunk:
+            fv = v / max_amp
+            ssum += fv * fv
+        rms = math.sqrt(ssum / len(chunk))
+        levels.append(rms)
+
+    # Normalize and smooth
+    peak = max(levels) if levels else 1.0
+    if peak <= 1e-6:
+        return [0.0] * len(levels)
+    norm = [min(1.0, v / peak) for v in levels]
+    # simple smoothing
+    smooth: list[float] = []
+    prev = 0.0
+    for v in norm:
+        prev = (prev * 0.6) + (v * 0.4)
+        smooth.append(prev)
+    return smooth
+
+
+def make_mouth_overlay_video(ffmpeg: str, wav_path: Path, out_path: Path, fps: int = 25) -> None:
+    """Create a transparent RGBA overlay video with simple mouth movement.
+
+    This is simple mouth animation (volume-driven), not phoneme lip-sync.
+    """
+    levels = read_audio_levels(wav_path, fps=fps)
+    duration = wav_duration(wav_path)
+    frame_count = max(1, int(math.ceil(duration * fps)))
+
+    # Pad/trim levels to frame_count
+    if len(levels) < frame_count:
+        levels = levels + [0.0] * (frame_count - len(levels))
+    else:
+        levels = levels[:frame_count]
+
+    # Mouth position tuned for a centered portrait (1080x1920).
+    # Kept subtle and placed in lower face area; transparent elsewhere so it never covers full face.
+    mouth_cx = 540
+    mouth_cy = 1045
+    min_w, max_w = 54, 74
+    min_h, max_h = 3, 16
+
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-f",
+        "rawvideo",
+        "-vcodec",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-s",
+        "1080x1920",
+        "-r",
+        str(fps),
+        "-i",
+        "-",
+        "-an",
+        "-c:v",
+        "png",
+        str(out_path),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert proc.stdin is not None
+    try:
+        for level in levels:
+            # Silence threshold -> mouth closed.
+            if level < 0.08:
+                open_amt = 0.0
+            else:
+                # Shape the response for subtle/natural motion.
+                open_amt = min(1.0, (level - 0.08) / 0.55)
+                open_amt = open_amt ** 0.7
+            w = min_w + (max_w - min_w) * open_amt
+            h = min_h + (max_h - min_h) * open_amt
+
+            img = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(img)
+            # Dark inner mouth
+            x0 = mouth_cx - w / 2
+            y0 = mouth_cy - h / 2
+            x1 = mouth_cx + w / 2
+            y1 = mouth_cy + h / 2
+            draw.ellipse([x0, y0, x1, y1], fill=(60, 20, 20, int(170 * open_amt) if open_amt > 0 else 0))
+            # Soft upper/lower lip line for subtle definition
+            line_alpha = 90 if open_amt < 0.2 else 130
+            draw.line([(mouth_cx - w/2 - 2, mouth_cy), (mouth_cx + w/2 + 2, mouth_cy)], fill=(70, 30, 30, line_alpha), width=2)
+            proc.stdin.write(img.tobytes())
+        proc.stdin.close()
+        _, err = proc.communicate(timeout=120)
+        if proc.returncode != 0:
+            raise RuntimeError(err.decode("utf-8", errors="replace")[-1000:])
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+def build_video(ffmpeg: str, image: Path, audio: Path, srt: Path, mouth: Path, out: Path) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     srt_f = ff_filter_path(srt)
 
-    title_wrapped = wrap_title(SAMPLE_STORY["title"], width=24)
+    # Headline: max 2 lines, wrapped with side margins.
+    title_wrapped = wrap_title(SAMPLE_STORY["title"], width=26, max_lines=2)
+    title_lines = title_wrapped.splitlines() or [SAMPLE_STORY["title"]]
     title_file = TMP_DIR / "title.txt"
     title_file.write_text(title_wrapped, encoding="utf-8")
     title_f = ff_filter_path(title_file)
 
-    # Presenter image is already 1080x1920; keep it as-is (no crop/zoom/stretch).
-    # News-reel style: clean top headline bar + small lower-third captions.
+    source = SAMPLE_STORY["source"].replace(":", "\\:").replace("'", "\\'")
+    title_font = 55
+    title_line_spacing = 10
+    title_y = 72
+    source_font = 28
+    # Source sits just below the headline block.
+    source_y = title_y + (len(title_lines) * title_font) + ((max(0, len(title_lines) - 1)) * title_line_spacing) + 18
+    banner_h = source_y + source_font + 36
+
+    # Presenter image is already 1080x1920; use as-is (no crop/zoom/stretch).
+    # Mouth overlay is pre-rendered (simple volume-driven animation, not lip-sync).
     vf = (
-        "drawbox=x=0:y=0:w=1080:h=300:color=black@0.42:t=fill,"
-        f"drawtext=textfile='{title_f}':fontcolor=white:fontsize=54:line_spacing=10:"
-        "x=(w-text_w)/2:y=70,"
-        f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=16,"
-        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,"
-        "MarginL=90,MarginR=90,MarginV=140,Alignment=2,WrapStyle=2'"
+        "[0:v]setsar=1[base];"
+        "[1:v]format=rgba,colorchannelmixer=aa=0.85[mouth];"
+        "[base][mouth]overlay=0:0:format=auto,"
+        f"drawbox=x=0:y=0:w=1080:h={int(banner_h)}:color=black@0.45:t=fill,"
+        f"drawtext=textfile='{title_f}':fontcolor=white:fontsize={title_font}:line_spacing={title_line_spacing}:"
+        f"x=(w-text_w)/2:y={title_y},"
+        f"drawtext=text='Source\\: {source}':fontcolor=white@0.95:fontsize={source_font}:"
+        f"x=(w-text_w)/2:y={source_y},"
+        # Captions: small, max 2 short lines, bottom strip, never cover face.
+        f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=45,"
+        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=3,"
+        "BackColour=&H80000000,Outline=1,Shadow=0,"
+        "MarginL=100,MarginR=100,MarginV=140,Alignment=2,WrapStyle=2'[v]"
     )
+
     cmd = [
         ffmpeg,
         "-y",
@@ -180,13 +346,17 @@ def build_video(ffmpeg: str, image: Path, audio: Path, srt: Path, out: Path) -> 
         "-i",
         str(image),
         "-i",
+        str(mouth),
+        "-i",
         str(audio),
-        "-vf",
+        "-filter_complex",
         vf,
+        "-map",
+        "[v]",
+        "-map",
+        "2:a",
         "-c:v",
         "libx264",
-        "-tune",
-        "stillimage",
         "-c:a",
         "aac",
         "-b:a",
@@ -200,14 +370,25 @@ def build_video(ffmpeg: str, image: Path, audio: Path, srt: Path, out: Path) -> 
     ]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
-        # Retry without title drawtext (font/path issues) but keep captions and layout.
+        # Fallback: no mouth overlay, keep layout/captions.
         vf_simple = (
-            "drawbox=x=0:y=0:w=1080:h=220:color=black@0.30:t=fill,"
-            f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=16,"
-            "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,"
-            "MarginL=90,MarginR=90,MarginV=140,Alignment=2,WrapStyle=2'"
+            "[0:v]setsar=1,"
+            f"drawbox=x=0:y=0:w=1080:h={int(banner_h)}:color=black@0.45:t=fill,"
+            f"drawtext=textfile='{title_f}':fontcolor=white:fontsize={title_font}:line_spacing={title_line_spacing}:"
+            f"x=(w-text_w)/2:y={title_y},"
+            f"drawtext=text='Source\\: {source}':fontcolor=white@0.95:fontsize={source_font}:"
+            f"x=(w-text_w)/2:y={source_y},"
+            f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=45,"
+            "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=3,"
+            "BackColour=&H80000000,Outline=1,Shadow=0,"
+            "MarginL=100,MarginR=100,MarginV=140,Alignment=2,WrapStyle=2'[v]"
         )
-        cmd[cmd.index("-vf") + 1] = vf_simple
+        cmd = [
+            ffmpeg, "-y", "-loop", "1", "-i", str(image), "-i", str(audio),
+            "-filter_complex", vf_simple, "-map", "[v]", "-map", "1:a",
+            "-c:v", "libx264", "-c:a", "aac", "-b:a", "192k",
+            "-pix_fmt", "yuv420p", "-shortest", "-movflags", "+faststart", str(out),
+        ]
         r2 = subprocess.run(cmd, capture_output=True, text=True)
         if r2.returncode != 0:
             sys.stderr.write((r2.stderr or r.stderr)[-2000:] + "\n")
@@ -222,12 +403,14 @@ def main() -> None:
     TMP_DIR.mkdir(parents=True, exist_ok=True)
     audio = TMP_DIR / "demo_voice.wav"
     srt = TMP_DIR / "demo_captions.srt"
+    mouth = TMP_DIR / "mouth_overlay.mov"
 
     text = SAMPLE_STORY["script"]
     make_voice(text, audio)
     duration = wav_duration(audio)
     make_srt(text, duration, srt)
-    build_video(ffmpeg, ASSETS_IMAGE, audio, srt, OUTPUT)
+    make_mouth_overlay_video(ffmpeg, audio, mouth, fps=25)
+    build_video(ffmpeg, ASSETS_IMAGE, audio, srt, mouth, OUTPUT)
 
     # Clean temp files.
     shutil.rmtree(TMP_DIR, ignore_errors=True)
@@ -236,7 +419,7 @@ def main() -> None:
     print(f"Output: {OUTPUT}")
     print(f"Story: {SAMPLE_STORY['title']}")
     print(f"Source: {SAMPLE_STORY['source']} ({SAMPLE_STORY['url']})")
-    print("Note: This is a local demo only. No lip-sync and no publishing were performed.")
+    print("Note: This is a local demo only. Simple mouth animation (volume-driven) was used, not lip-sync. No publishing was performed.")
 
 
 if __name__ == "__main__":
