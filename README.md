@@ -14,9 +14,9 @@ python demo.py
 
 **What the demo does:**
 - Uses a bundled sample news story (local static text)
-- Uses a bundled placeholder presenter image (`assets/demo_presenter.jpg`)
+- Uses the bundled presenter image (`assets/presenter.jpg`), scaled to fill the 9:16 frame (no stretching)
 - Generates narration audio with Windows built-in SAPI voice (no API key)
-- Renders a 1080x1920 captioned MP4 with FFmpeg
+- Renders a 1080x1920 MP4 with wrapped title text and lower-third captions (max 2 lines) using FFmpeg
 
 ## What Is Not Working Yet / Not Included in Demo
 
@@ -34,7 +34,7 @@ python demo.py
 ## Repository Contents (Prototype)
 
 - `demo.py` ? one-command local demo (no keys, no `.env`)
-- `assets/demo_presenter.jpg` ? placeholder presenter image for demo
+- `assets/presenter.jpg` - presenter image used by the demo (replace with a licensed asset for production)
 - `pipeline.py` / `stages/` / `common/` ? pipeline implementation (live integrations require configuration)
 - `tests/` ? automated tests for pipeline modules
 - `.env.example` ? environment variable template for live configuration

@@ -7,12 +7,13 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import textwrap
 import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / "output" / "demo_reel.mp4"
-ASSETS_IMAGE = ROOT / "assets" / "demo_presenter.jpg"
+ASSETS_IMAGE = ROOT / "assets" / "presenter.jpg"
 TMP_DIR = ROOT / "output" / ".demo_tmp"
 
 # Bundled sample news story (for demonstration only; not live news).
@@ -103,18 +104,28 @@ def wav_duration(path: Path) -> float:
 
 def make_srt(text: str, duration: float, srt_path: Path) -> None:
     words = text.split()
-    # ~6 words per caption line
-    chunks = [" ".join(words[i : i + 6]) for i in range(0, len(words), 6)]
+    # Max 2 lines per cue, ~4 words per line for readability.
+    chunks = []
+    i = 0
+    while i < len(words):
+        line1 = " ".join(words[i : i + 4])
+        i += 4
+        line2 = ""
+        if i < len(words):
+            line2 = " ".join(words[i : i + 4])
+            i += 4
+        chunk = line1 if not line2 else f"{line1}\n{line2}"
+        chunks.append(chunk)
     if not chunks:
         chunks = [text]
     # Leave a small tail margin.
     total = max(1.0, duration - 0.3)
     step = total / len(chunks)
     lines = []
-    for i, chunk in enumerate(chunks):
-        start = i * step
-        end = min(duration, (i + 1) * step - 0.05)
-        lines.append(str(i + 1))
+    for idx, chunk in enumerate(chunks):
+        start = idx * step
+        end = min(duration, (idx + 1) * step - 0.05)
+        lines.append(str(idx + 1))
         lines.append(f"{fmt_ts(start)} --> {fmt_ts(end)}")
         lines.append(chunk)
         lines.append("")
@@ -137,22 +148,31 @@ def ff_filter_path(path: Path) -> str:
     return p.replace("'", "\\'")
 
 
+def wrap_title(title: str, width: int = 30) -> str:
+    return "\n".join(textwrap.wrap(title, width=width)) or title
+
+
 def build_video(ffmpeg: str, image: Path, audio: Path, srt: Path, out: Path) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     srt_f = ff_filter_path(srt)
-    title = SAMPLE_STORY["title"].replace(":", "\\:").replace("'", "\\'")
+    title_wrapped = wrap_title(SAMPLE_STORY["title"], width=30)
+    title_file = TMP_DIR / "title.txt"
+    title_file.write_text(title_wrapped, encoding="utf-8")
+    title_f = ff_filter_path(title_file)
     source = SAMPLE_STORY["source"].replace(":", "\\:").replace("'", "\\'")
 
+    # Fill 9:16 frame without stretching (cover + crop).
     vf = (
-        "scale=1080:1920:force_original_aspect_ratio=decrease,"
-        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2,"
-        "drawbox=x=0:y=0:w=1080:h=220:color=black@0.55:t=fill,"
-        f"drawtext=text='{title}':fontcolor=white:fontsize=44:x=(w-text_w)/2:y=70:"
-        "box=1:boxcolor=black@0.0:boxborderw=10,"
-        f"drawtext=text='Source\\: {source}':fontcolor=white:fontsize=28:x=(w-text_w)/2:y=140,"
-        f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=42,"
-        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,"
-        "MarginV=120,Alignment=2'"
+        "scale=1080:1920:force_original_aspect_ratio=increase,"
+        "crop=1080:1920,"
+        "drawbox=x=0:y=0:w=1080:h=320:color=black@0.45:t=fill,"
+        f"drawtext=textfile='{title_f}':fontcolor=white:fontsize=56:line_spacing=10:"
+        "x=(w-text_w)/2:y=70:"
+        "box=1:boxcolor=black@0.0:boxborderw=12,"
+        f"drawtext=text='Source\\: {source}':fontcolor=white:fontsize=30:x=(w-text_w)/2:y=270,"
+        f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=60,"
+        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=0,"
+        "MarginV=260,Alignment=2'"
     )
     cmd = [
         ffmpeg,
@@ -182,13 +202,13 @@ def build_video(ffmpeg: str, image: Path, audio: Path, srt: Path, out: Path) -> 
     ]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
-        # Retry without drawtext (font availability varies) but keep captions.
+        # Retry without title drawtext (font/path issues) but keep captions and layout.
         vf_simple = (
-            "scale=1080:1920:force_original_aspect_ratio=decrease,"
-            "pad=1080:1920:(ow-iw)/2:(oh-ih)/2,"
-            f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=42,"
-            "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,"
-            "MarginV=120,Alignment=2'"
+            "scale=1080:1920:force_original_aspect_ratio=increase,"
+            "crop=1080:1920,"
+            f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=60,"
+            "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=0,"
+            "MarginV=260,Alignment=2'"
         )
         cmd[cmd.index("-vf") + 1] = vf_simple
         r2 = subprocess.run(cmd, capture_output=True, text=True)
