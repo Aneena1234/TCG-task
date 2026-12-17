@@ -104,16 +104,17 @@ def wav_duration(path: Path) -> float:
 
 def make_srt(text: str, duration: float, srt_path: Path) -> None:
     words = text.split()
-    # Max 2 lines per cue, ~4 words per line for readability.
+    # Max 2 lines per cue, short lines to stay inside frame.
     chunks = []
     i = 0
     while i < len(words):
-        line1 = " ".join(words[i : i + 4])
-        i += 4
+        line1 = " ".join(words[i : i + 3])
+        i += 3
         line2 = ""
-        if i < len(words):
-            line2 = " ".join(words[i : i + 4])
-            i += 4
+        # Add a short second line only when it fits the same caption.
+        if i < len(words) and len(words[i : i + 3]) <= 3:
+            line2 = " ".join(words[i : i + 3])
+            i += 3
         chunk = line1 if not line2 else f"{line1}\n{line2}"
         chunks.append(chunk)
     if not chunks:
@@ -148,7 +149,7 @@ def ff_filter_path(path: Path) -> str:
     return p.replace("'", "\\'")
 
 
-def wrap_title(title: str, width: int = 28) -> str:
+def wrap_title(title: str, width: int = 24) -> str:
     return "\n".join(textwrap.wrap(title, width=width)) or title
 
 
@@ -156,29 +157,20 @@ def build_video(ffmpeg: str, image: Path, audio: Path, srt: Path, out: Path) -> 
     out.parent.mkdir(parents=True, exist_ok=True)
     srt_f = ff_filter_path(srt)
 
-    title_wrapped = wrap_title(SAMPLE_STORY["title"], width=28)
-    title_lines = title_wrapped.splitlines() or [SAMPLE_STORY["title"]]
+    title_wrapped = wrap_title(SAMPLE_STORY["title"], width=24)
     title_file = TMP_DIR / "title.txt"
     title_file.write_text(title_wrapped, encoding="utf-8")
     title_f = ff_filter_path(title_file)
 
-    source = SAMPLE_STORY["source"].replace(":", "\\:").replace("'", "\\'")
-    title_fontsize = 56
-    title_line_spacing = 12
-    title_y = 90
-    # Place source on its own line below the wrapped title block (no overlap).
-    source_y = title_y + (len(title_lines) * title_fontsize) + ((len(title_lines) - 1) * title_line_spacing) + 28
-
     # Presenter image is already 1080x1920; keep it as-is (no crop/zoom/stretch).
+    # News-reel style: clean top headline bar + small lower-third captions.
     vf = (
-        "drawbox=x=0:y=0:w=1080:h=420:color=black@0.35:t=fill,"
-        f"drawtext=textfile='{title_f}':fontcolor=white:fontsize={title_fontsize}:"
-        f"line_spacing={title_line_spacing}:x=(w-text_w)/2:y={title_y},"
-        f"drawtext=text='Source\\: {source}':fontcolor=white:fontsize=34:"
-        f"x=(w-text_w)/2:y={source_y},"
-        f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=60,"
-        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=0,"
-        "MarginV=180,Alignment=2'"
+        "drawbox=x=0:y=0:w=1080:h=300:color=black@0.42:t=fill,"
+        f"drawtext=textfile='{title_f}':fontcolor=white:fontsize=54:line_spacing=10:"
+        "x=(w-text_w)/2:y=70,"
+        f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=16,"
+        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,"
+        "MarginL=90,MarginR=90,MarginV=140,Alignment=2,WrapStyle=2'"
     )
     cmd = [
         ffmpeg,
@@ -208,11 +200,12 @@ def build_video(ffmpeg: str, image: Path, audio: Path, srt: Path, out: Path) -> 
     ]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
-        # Retry without title/source drawtext (font/path issues) but keep captions and layout.
+        # Retry without title drawtext (font/path issues) but keep captions and layout.
         vf_simple = (
-            f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=60,"
-            "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=0,"
-            "MarginV=180,Alignment=2'"
+            "drawbox=x=0:y=0:w=1080:h=220:color=black@0.30:t=fill,"
+            f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=16,"
+            "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,"
+            "MarginL=90,MarginR=90,MarginV=140,Alignment=2,WrapStyle=2'"
         )
         cmd[cmd.index("-vf") + 1] = vf_simple
         r2 = subprocess.run(cmd, capture_output=True, text=True)
