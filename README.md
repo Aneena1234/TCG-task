@@ -14,7 +14,7 @@ python demo.py
 
 **What the demo does:**
 - Uses a bundled sample news story (local static text)
-- Uses the bundled presenter image (`assets/presenter.jpg`), scaled to fill the 9:16 frame (no stretching)
+- Uses the bundled presenter image (`assets/presenter.jpg`) as-is (1080x1920, no crop/zoom/stretch)
 - Generates narration audio with Windows built-in SAPI voice (no API key)
 - Renders a 1080x1920 MP4 with wrapped title text and lower-third captions (max 2 lines) using FFmpeg
 

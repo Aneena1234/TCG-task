@@ -148,31 +148,37 @@ def ff_filter_path(path: Path) -> str:
     return p.replace("'", "\\'")
 
 
-def wrap_title(title: str, width: int = 30) -> str:
+def wrap_title(title: str, width: int = 28) -> str:
     return "\n".join(textwrap.wrap(title, width=width)) or title
 
 
 def build_video(ffmpeg: str, image: Path, audio: Path, srt: Path, out: Path) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     srt_f = ff_filter_path(srt)
-    title_wrapped = wrap_title(SAMPLE_STORY["title"], width=30)
+
+    title_wrapped = wrap_title(SAMPLE_STORY["title"], width=28)
+    title_lines = title_wrapped.splitlines() or [SAMPLE_STORY["title"]]
     title_file = TMP_DIR / "title.txt"
     title_file.write_text(title_wrapped, encoding="utf-8")
     title_f = ff_filter_path(title_file)
-    source = SAMPLE_STORY["source"].replace(":", "\\:").replace("'", "\\'")
 
-    # Fill 9:16 frame without stretching (cover + crop).
+    source = SAMPLE_STORY["source"].replace(":", "\\:").replace("'", "\\'")
+    title_fontsize = 56
+    title_line_spacing = 12
+    title_y = 90
+    # Place source on its own line below the wrapped title block (no overlap).
+    source_y = title_y + (len(title_lines) * title_fontsize) + ((len(title_lines) - 1) * title_line_spacing) + 28
+
+    # Presenter image is already 1080x1920; keep it as-is (no crop/zoom/stretch).
     vf = (
-        "scale=1080:1920:force_original_aspect_ratio=increase,"
-        "crop=1080:1920,"
-        "drawbox=x=0:y=0:w=1080:h=320:color=black@0.45:t=fill,"
-        f"drawtext=textfile='{title_f}':fontcolor=white:fontsize=56:line_spacing=10:"
-        "x=(w-text_w)/2:y=70:"
-        "box=1:boxcolor=black@0.0:boxborderw=12,"
-        f"drawtext=text='Source\\: {source}':fontcolor=white:fontsize=30:x=(w-text_w)/2:y=270,"
+        "drawbox=x=0:y=0:w=1080:h=420:color=black@0.35:t=fill,"
+        f"drawtext=textfile='{title_f}':fontcolor=white:fontsize={title_fontsize}:"
+        f"line_spacing={title_line_spacing}:x=(w-text_w)/2:y={title_y},"
+        f"drawtext=text='Source\\: {source}':fontcolor=white:fontsize=34:"
+        f"x=(w-text_w)/2:y={source_y},"
         f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=60,"
         "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=0,"
-        "MarginV=260,Alignment=2'"
+        "MarginV=180,Alignment=2'"
     )
     cmd = [
         ffmpeg,
@@ -202,13 +208,11 @@ def build_video(ffmpeg: str, image: Path, audio: Path, srt: Path, out: Path) -> 
     ]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
-        # Retry without title drawtext (font/path issues) but keep captions and layout.
+        # Retry without title/source drawtext (font/path issues) but keep captions and layout.
         vf_simple = (
-            "scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,"
             f"subtitles='{srt_f}':force_style='FontName=Arial,FontSize=60,"
             "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=0,"
-            "MarginV=260,Alignment=2'"
+            "MarginV=180,Alignment=2'"
         )
         cmd[cmd.index("-vf") + 1] = vf_simple
         r2 = subprocess.run(cmd, capture_output=True, text=True)
